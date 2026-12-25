@@ -11,6 +11,9 @@ pub trait GeneralSecurityProfile {
     fn identifier_allowed(self) -> bool;
 
     /// Returns the [identifier type](https://www.unicode.org/reports/tr39/#Identifier_Status_and_Type)
+    ///
+    /// If Unicode assigns multiple `Identifier_Type` values to a character, this returns the
+    /// first value listed in `IdentifierType.txt`.
     fn identifier_type(self) -> Option<IdentifierType>;
 }
 

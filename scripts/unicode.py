@@ -71,10 +71,14 @@ def fetch_unidata(f):
 
 # Loads code point data from provided filename f
 # Implementation adapted from unicode-segmentation
-def load_properties(f, interestingprops = None):
+def load_properties(f, interestingprops = None, take_first = False):
     props = {}
-    re1 = re.compile(r"^ *([0-9A-F]+) *; *([^#\s]+) *#")
-    re2 = re.compile(r"^ *([0-9A-F]+)\.\.([0-9A-F]+) *; *([^#\s]+) *#")
+    if take_first:
+        re1 = re.compile(r"^ *([0-9A-F]+) *; *([^#\s]+)(?:\s+[^#]*)? *#")
+        re2 = re.compile(r"^ *([0-9A-F]+)\.\.([0-9A-F]+) *; *([^#\s]+)(?:\s+[^#]*)? *#")
+    else:
+        re1 = re.compile(r"^ *([0-9A-F]+) *; *([^#\s]+) *#")
+        re2 = re.compile(r"^ *([0-9A-F]+)\.\.([0-9A-F]+) *; *([^#\s]+) *#")
 
     for line in fileinput.input(os.path.basename(f), openhook=fileinput.hook_encoded("utf-8")):
         prop = None
@@ -579,7 +583,7 @@ def emit_identifier_module(f):
     identifier_status_table = load_properties(fetch("IdentifierStatus.txt"))
     emit_table(f, "IDENTIFIER_STATUS", identifier_status_table['Allowed'], "&'static [(char, char)]", is_pub=False,
             pfun=lambda x: "(%s,%s)" % (escape_char(x[0]), escape_char(x[1])))
-    identifier_type = load_properties(fetch("IdentifierType.txt"))
+    identifier_type = load_properties(fetch("IdentifierType.txt"), take_first=True)
     type_table = []
     for ty in identifier_type:
         type_table.extend([(x, y, ty) for (x, y) in identifier_type[ty]])

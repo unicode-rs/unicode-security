@@ -28,6 +28,48 @@ fn test_general_security_profile_identifier_allowed() {
 }
 
 #[test]
+fn test_general_security_profile_identifier_type() {
+    use crate::general_security_profile::IdentifierType;
+    use crate::GeneralSecurityProfile;
+
+    // Single-valued entries
+    assert_eq!('a'.identifier_type(), Some(IdentifierType::Recommended));
+    assert_eq!(
+        '\u{0180}'.identifier_type(),
+        Some(IdentifierType::Technical)
+    );
+    assert_eq!('\u{0138}'.identifier_type(), Some(IdentifierType::Obsolete));
+
+    // Multi-valued entries return the first value listed in IdentifierType.txt
+    assert_eq!(
+        '\u{018d}'.identifier_type(),
+        Some(IdentifierType::Technical)
+    );
+    assert_eq!(
+        '\u{028c}'.identifier_type(),
+        Some(IdentifierType::Uncommon_Use)
+    );
+    assert_eq!(
+        '\u{0375}'.identifier_type(),
+        Some(IdentifierType::Technical)
+    );
+
+    for c in '\0'..=char::MAX {
+        if c.identifier_allowed() {
+            assert!(
+                matches!(
+                    c.identifier_type(),
+                    Some(IdentifierType::Inclusion | IdentifierType::Recommended)
+                ),
+                "allowed char U+{:04X} had unexpected identifier_type {:?}",
+                c as u32,
+                c.identifier_type()
+            );
+        }
+    }
+}
+
+#[test]
 fn test_mixed_script() {
     use crate::MixedScript;
     assert_eq!("".is_single_script(), true);

@@ -19,6 +19,7 @@
 # This script also uses the following Unicode UCD data:
 # - DerivedCoreProperties.txt
 # - Scripts.txt
+# - UnicodeData.txt
 #
 # Since this should not require frequent updates, we just store this
 # out-of-line and check the tables.rs file into git.
@@ -229,6 +230,64 @@ def is_codepoint_identifier_allowed(c, identifier_allowed):
             return True
     return False
 
+def load_canonical_decompositions(f):
+    fetch_unidata(f)
+    canon_decomp = {}
+    ccc_map = {}
+    with open(os.path.basename(f), encoding="utf-8") as udata:
+        for line in udata:
+            parts = line.rstrip("\n").split(";")
+            cp = int(parts[0], 16)
+            ccc = int(parts[3])
+            if ccc != 0:
+                ccc_map[cp] = ccc
+            decomp = parts[5]
+            if decomp and not decomp.startswith("<"):
+                canon_decomp[cp] = [int(x, 16) for x in decomp.split()]
+    return (canon_decomp, ccc_map)
+
+def nfd(cps, canon_decomp, ccc_map):
+    # Hangul syllable decomposition constants (Unicode Standard §3.12)
+    SBase, LBase, VBase, TBase = 0xAC00, 0x1100, 0x1161, 0x11A7
+    LCount, VCount, TCount = 19, 21, 28
+    NCount = VCount * TCount
+    SCount = LCount * NCount
+
+    out = []
+    def decompose(c):
+        if SBase <= c < SBase + SCount:
+            s_idx = c - SBase
+            out.append(LBase + s_idx // NCount)
+            out.append(VBase + (s_idx % NCount) // TCount)
+            t = s_idx % TCount
+            if t > 0:
+                out.append(TBase + t)
+        elif c in canon_decomp:
+            for d in canon_decomp[c]:
+                decompose(d)
+        else:
+            out.append(c)
+
+    for c in cps:
+        decompose(c)
+
+    # Canonical ordering
+    for i in range(1, len(out)):
+        ci = ccc_map.get(out[i], 0)
+        if ci != 0:
+            j = i
+            while j > 0 and ccc_map.get(out[j - 1], 0) > ci:
+                out[j - 1], out[j] = out[j], out[j - 1]
+                j -= 1
+    return out
+
+def internal_skeleton(c, confusables_dict, default_ignorable_set, canon_decomp, ccc_map):
+    s1 = [x for x in nfd([c], canon_decomp, ccc_map) if x not in default_ignorable_set]
+    s2 = []
+    for x in s1:
+        s2.extend(confusables_dict.get(x, [x]))
+    return nfd(s2, canon_decomp, ccc_map)
+
 # This function load and generates a table of all the confusable characters.
 # It returns a pair consists of a `mixedscript_confusable` table and a 
 # `mixedscript_confusable_unresolved` table. 
@@ -244,43 +303,47 @@ def is_codepoint_identifier_allowed(c, identifier_allowed):
 # that future Unicode version update may cause that table become nonempty, in which
 # case more rules needs to be added to the `process_mixedscript_single_to_multi` function
 # above to cover those new cases.
-def load_potential_mixedscript_confusables(f, identifier_allowed, scripts):
-    # First, load all confusables data from confusables.txt
-    confusables = load_confusables(f)
-    
-    # The confusables.txt is reductive, means that it is intended to be used in
-    # on the fly substitutions. The code points that didn't occur in the file can be
-    # seen as substitutes to itself. So if the confusables.txt says A -> C, B -> C,
-    # and implicitly C -> C, it means A <-> B, A <-> C, B <-> C are confusable.
-    
-    # Here we're dividing all confusable lhs and rhs(prototype) operands of the substitution into equivalence classes.
-    # Principally we'll be using the rhs operands as the representive element of its equivalence classes.
-    # However some rhs operands are single code point, while some others are not.
-    # Here we collect them separately into `codepoint_map` and `multicodepoint_map`.
+def load_potential_mixedscript_confusables(f, identifier_allowed, scripts, default_ignorable):
+    # First, load all confusables data from confusables.txt and NFD data from UnicodeData.txt.
+    # Comparing normalized internal skeletons catches canonically decomposable characters
+    # (e.g. U+00E1 and U+03AC) that share a skeleton without appearing directly in confusables.txt.
+    confusables_dict = dict(load_confusables(f))
+    canon_decomp, ccc_map = load_canonical_decompositions("UnicodeData.txt")
+
+    allowed_set = set()
+    for lo, hi in identifier_allowed:
+        allowed_set.update(range(lo, hi + 1))
+
+    default_ignorable_set = set()
+    for lo, hi in default_ignorable:
+        default_ignorable_set.update(range(lo, hi + 1))
+
+    cp_script = {}
+    for x, y, script in scripts:
+        for cp in range(x, y + 1):
+            cp_script[cp] = script
+
+    def fast_script(c):
+        if c in cp_script:
+            return cp_script[c]
+        raise Exception("Not in scripts: " + escape_char(c))
+
+    # Group all identifier-allowed code points by their internal skeleton.
     codepoint_map = {}
     multicodepoint_map = {}
-    for item in confusables:
-        d_source = item[0]
-        # According to the RFC, we'll skip those code points that are restricted from identifier usage.
-        if not is_codepoint_identifier_allowed(d_source, identifier_allowed):
+    for d_source in sorted(allowed_set):
+        d_proto_list = internal_skeleton(
+            d_source, confusables_dict, default_ignorable_set, canon_decomp, ccc_map
+        )
+        if not d_proto_list:
             continue
-        d_proto_list = item[1]
         if len(d_proto_list) == 1:
             d_proto = escape_char(d_proto_list[0])
-            # we use the escaped representation of rhs as key to the dict when creating new equivalence class.
             if d_proto not in codepoint_map:
                 codepoint_map[d_proto] = []
-                # when we create new equivalence class, we'll check whether the representative element should be collected.
-                # i.e. if it is not restricted from identifier usage, we collect it into the equivalence class.
-                if is_codepoint_identifier_allowed(d_proto_list[0], identifier_allowed):
-                    codepoint_map[d_proto].append(d_proto_list[0])
-            # we collect the original code point to be substituted into this list.
             codepoint_map[d_proto].append(d_source)
         else:
             d_protos = escape_char_list(d_proto_list)
-            # difference in multi code point case: the rhs part is not directly usable, however we store it in
-            # dict for further special examination between each lhs and this multi code point rhs.
-            # and there's an extra level of tuple here.
             if d_protos not in multicodepoint_map:
                 multicodepoint_map[d_protos] = (d_proto_list, [])
             multicodepoint_map[d_protos][1].append(d_source)
@@ -302,7 +365,7 @@ def load_potential_mixedscript_confusables(f, identifier_allowed, scripts):
         for i in range(0, source_len - 1):
             for j in range(i + 1, source_len):
                 item_i, item_j = source[i], source[j]
-                script_i, script_j = codepoint_script(item_i, scripts), codepoint_script(item_j, scripts)
+                script_i, script_j = fast_script(item_i), fast_script(item_j)
                 # If they're in the same script, just skip this pair.
                 if script_i == script_j:
                     continue
@@ -325,7 +388,7 @@ def load_potential_mixedscript_confusables(f, identifier_allowed, scripts):
         for i in range(0, source_len - 1):
             for j in range(i + 1, source_len):
                 item_i, item_j = source[i], source[j]
-                script_i, script_j = codepoint_script(item_i, scripts), codepoint_script(item_j, scripts)
+                script_i, script_j = fast_script(item_i), fast_script(item_j)
                 if script_i == script_j:
                     continue
                 if not is_script_ignored_in_mixedscript(script_i):
@@ -340,7 +403,7 @@ def load_potential_mixedscript_confusables(f, identifier_allowed, scripts):
         proto_lst_can_be_part_of_identifier = True
         # If the prototype contains one or more restricted code point, then we skip it.
         for c in proto_lst:
-            if not is_codepoint_identifier_allowed(c, identifier_allowed):
+            if c not in allowed_set:
                 proto_lst_can_be_part_of_identifier = False
                 break
         if not proto_lst_can_be_part_of_identifier:
@@ -350,7 +413,7 @@ def load_potential_mixedscript_confusables(f, identifier_allowed, scripts):
         for i in range(0, source_len):
             item_i = source[i]
             # So here we're just checking whether the single code point should be considered confusable.
-            script_i = codepoint_script(item_i, scripts)
+            script_i = fast_script(item_i)
             # If it's in ignored script, we don't need to do anything here.
             if is_script_ignored_in_mixedscript(script_i):
                 continue
@@ -590,8 +653,13 @@ def emit_potiential_mixed_script_confusable(f):
 """)
     identifier_status_table = load_properties(fetch("IdentifierStatus.txt"))
     _, scripts = load_scripts("Scripts.txt")
+    default_ignorable = load_properties(
+        fetch_unidata("DerivedCoreProperties.txt"), ["Default_Ignorable_Code_Point"]
+    )["Default_Ignorable_Code_Point"]
     identifier_allowed = identifier_status_table['Allowed']
-    (mixedscript_confusable, mixedscript_confusable_unresolved) = load_potential_mixedscript_confusables("confusables.txt", identifier_allowed, scripts)
+    (mixedscript_confusable, mixedscript_confusable_unresolved) = load_potential_mixedscript_confusables(
+        "confusables.txt", identifier_allowed, scripts, default_ignorable
+    )
     debug = False
     if debug == True:
         debug_emit_mixedscript_confusable(f, mixedscript_confusable, "mixedscript_confusable", scripts)

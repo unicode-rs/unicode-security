@@ -73,10 +73,55 @@ fn test_confusable_detection() {
 
 #[test]
 fn test_potential_mixed_script_detection() {
-    use crate::is_potential_mixed_script_confusable_char;
+    use crate::{is_potential_mixed_script_confusable_char, skeleton, GeneralSecurityProfile};
+    use std::collections::BTreeMap;
+    use std::string::String;
+    use std::vec::Vec;
+    use unicode_script::Script;
 
     assert!(is_potential_mixed_script_confusable_char('A'));
     assert!(!is_potential_mixed_script_confusable_char('D'));
+
+    // Canonically decomposable pairs sharing a skeleton across scripts.
+    assert!(is_potential_mixed_script_confusable_char('\u{00e1}')); // á (Latn)
+    assert!(is_potential_mixed_script_confusable_char('\u{03ac}')); // ά (Grek)
+    assert!(is_potential_mixed_script_confusable_char('\u{00eb}')); // ë (Latn)
+    assert!(is_potential_mixed_script_confusable_char('\u{0451}')); // ё (Cyrl)
+    assert!(is_potential_mixed_script_confusable_char('\u{00ef}')); // ï (Latn)
+    assert!(is_potential_mixed_script_confusable_char('\u{03ca}')); // ϊ (Grek)
+    assert!(is_potential_mixed_script_confusable_char('\u{0457}')); // ї (Cyrl)
+
+    // Any two identifier-allowed characters from distinct non-ignored scripts
+    // that have the same skeleton must both be flagged as potentially mixed-script confusable.
+    let mut by_skeleton: BTreeMap<String, Vec<(char, Script)>> = BTreeMap::new();
+    let mut buf = [0u8; 4];
+    for c in '\0'..=char::MAX {
+        if c.identifier_allowed() {
+            let sk: String = skeleton(c.encode_utf8(&mut buf)).collect();
+            by_skeleton
+                .entry(sk)
+                .or_default()
+                .push((c, Script::from(c)));
+        }
+    }
+
+    let is_ignored = |s: Script| matches!(s, Script::Common | Script::Inherited | Script::Unknown);
+    for chars in by_skeleton.values() {
+        for &(a, sa) in chars {
+            for &(b, sb) in chars {
+                if sa != sb && !is_ignored(sa) && !is_ignored(sb) {
+                    assert!(
+                        is_potential_mixed_script_confusable_char(a),
+                        "U+{:04X} ({:?}) confusable with U+{:04X} ({:?})",
+                        a as u32,
+                        sa,
+                        b as u32,
+                        sb,
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
